@@ -1,0 +1,160 @@
+# OpenTelemetry Collector Configuration Template for Instana Integration
+# This template provides a comprehensive starting point for configuring the collector
+# Customize the sections below based on your specific monitoring requirements
+
+receivers:
+  # OTLP Receiver - Receives telemetry data in OpenTelemetry Protocol format
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+  
+  # Host Metrics Receiver - Collects system-level metrics
+  hostmetrics:
+    collection_interval: 30s
+    scrapers:
+      cpu:
+      memory:
+      disk:
+      filesystem:
+      network:
+      load:
+  
+  # Prometheus Receiver - Scrapes Prometheus-compatible endpoints
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: 'otel-collector'
+          scrape_interval: 30s
+          static_configs:
+            - targets: ['localhost:8888']
+  
+  # Filelog Receiver - Collects logs from files
+  filelog:
+    include:
+      - /var/log/**/*.log
+    exclude:
+      - /var/log/exclude/**
+    operators:
+      - type: json_parser
+        timestamp:
+          parse_from: attributes.time
+          layout: '%Y-%m-%d %H:%M:%S'
+
+processors:
+  # Batch Processor - Batches telemetry data for efficient transmission
+  batch:
+    timeout: 10s
+    send_batch_size: 1024
+    send_batch_max_size: 2048
+  
+  # Resource Processor - Adds or modifies resource attributes
+  resource:
+    attributes:
+      - key: service.name
+        value: "my-service"
+        action: upsert
+      - key: deployment.environment
+        value: "production"
+        action: upsert
+      - key: host.name
+        value: "${HOST_NAME}"
+        action: upsert
+  
+  # Attributes Processor - Manipulates span/log/metric attributes
+  attributes:
+    actions:
+      - key: sensitive.data
+        action: delete
+      - key: http.user_agent
+        action: hash
+  
+  # Memory Limiter - Prevents out of memory issues
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
+
+exporters:
+  # OTLP Exporter - Exports to Instana backend
+  otlp:
+    endpoint: "<instana-backend-endpoint>:4317"
+    headers:
+      x-instana-key: "<your-instana-agent-key>"
+    tls:
+      insecure: false
+      # For custom CA certificates:
+      # ca_file: /path/to/ca.crt
+      # cert_file: /path/to/client.crt
+      # key_file: /path/to/client.key
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 300s
+    sending_queue:
+      enabled: true
+      num_consumers: 10
+      queue_size: 5000
+  
+  # Logging Exporter - Outputs to console (useful for debugging)
+  logging:
+    loglevel: info
+    sampling_initial: 5
+    sampling_thereafter: 200
+
+extensions:
+  # Health Check Extension - Provides health check endpoint
+  health_check:
+    endpoint: 0.0.0.0:13133
+  
+  # pprof Extension - Provides profiling endpoint
+  pprof:
+    endpoint: 0.0.0.0:1777
+  
+  # zpages Extension - Provides diagnostic pages
+  zpages:
+    endpoint: 0.0.0.0:55679
+
+service:
+  # Extensions to enable
+  extensions: [health_check, pprof, zpages]
+  
+  # Telemetry configuration for the collector itself
+  telemetry:
+    logs:
+      level: info
+    metrics:
+      level: detailed
+      address: 0.0.0.0:8888
+  
+  # Pipeline definitions
+  pipelines:
+    # Traces pipeline
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch, resource, attributes]
+      exporters: [otlp]
+    
+    # Metrics pipeline
+    metrics:
+      receivers: [otlp, hostmetrics, prometheus]
+      processors: [memory_limiter, batch, resource]
+      exporters: [otlp]
+    
+    # Logs pipeline
+    logs:
+      receivers: [otlp, filelog]
+      processors: [memory_limiter, batch, resource, attributes]
+      exporters: [otlp]
+
+# Configuration Notes:
+# 1. Replace <instana-backend-endpoint> with your Instana backend URL
+# 2. Replace <your-instana-agent-key> with your actual Instana agent key
+# 3. Adjust receiver endpoints and ports based on your environment
+# 4. Customize resource attributes to match your service identification scheme
+# 5. Modify processor settings based on your data volume and requirements
+# 6. Enable/disable pipelines based on what telemetry types you need to collect
+# 7. Use environment variables for sensitive data: ${ENV_VAR_NAME}

@@ -1,0 +1,164 @@
+# OpenTelemetry Collector Configuration for Linux VM Log Monitoring
+# This configuration monitors specific log files, filters logs using regex patterns,
+# and sends them to Instana for visualization and alerting
+
+receivers:
+  # Filelog Receiver - Monitors log files on Linux VM
+  filelog:
+    include:
+      - /var/log/application/*.log
+      - /var/log/myapp/*.log
+    exclude:
+      - /var/log/application/*.gz
+      - /var/log/myapp/*.old
+    
+    # Start reading from the beginning for new files
+    start_at: beginning
+    
+    # Include file metadata
+    include_file_path: true
+    include_file_name: true
+    
+    # Operators for parsing and filtering logs
+    operators:
+      # Parse timestamp from log line
+      - type: regex_parser
+        regex: '^(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s+(?P<level>\w+)\s+(?P<message>.*)$'
+        timestamp:
+          parse_from: attributes.timestamp
+          layout: '%Y-%m-%d %H:%M:%S'
+      
+      # Filter logs - capture ERROR and CRITICAL level logs
+      - type: filter
+        expr: 'attributes.level matches "^(ERROR|CRITICAL|FATAL)$"'
+      
+      # Add severity based on log level
+      - type: severity_parser
+        parse_from: attributes.level
+        mapping:
+          fatal: fatal
+          critical: fatal2
+          error: error
+          warn: warn
+          info: info
+          debug: debug
+      
+      # Extract additional fields using regex
+      - type: regex_parser
+        regex: 'user=(?P<user>\w+)'
+        parse_to: attributes
+        if: 'body matches "user="'
+      
+      - type: regex_parser
+        regex: 'request_id=(?P<request_id>[\w-]+)'
+        parse_to: attributes
+        if: 'body matches "request_id="'
+
+processors:
+  # Memory Limiter - Prevents out of memory issues
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
+  
+  # Batch Processor - Batches logs for efficient transmission
+  batch:
+    timeout: 10s
+    send_batch_size: 1024
+    send_batch_max_size: 2048
+  
+  # Resource Processor - Adds resource attributes for identification
+  resource:
+    attributes:
+      - key: service.name
+        value: "linux-vm-logs"
+        action: upsert
+      - key: host.name
+        value: "${HOST_NAME}"
+        action: upsert
+      - key: deployment.environment
+        value: "${ENVIRONMENT:-production}"
+        action: upsert
+      - key: log.source
+        value: "linux-vm"
+        action: upsert
+  
+  # Attributes Processor - Clean up and enrich log attributes
+  attributes:
+    actions:
+      # Remove sensitive data
+      - key: password
+        action: delete
+      - key: token
+        action: delete
+      - key: api_key
+        action: delete
+      
+      # Add custom attributes
+      - key: collector.version
+        value: "1.0.0"
+        action: insert
+      - key: log.type
+        value: "application"
+        action: insert
+
+exporters:
+  # OTLP Exporter - Sends logs to Instana
+  otlp:
+    endpoint: "<instana-backend-endpoint>:4317"
+    headers:
+      x-instana-key: "<your-instana-agent-key>"
+    tls:
+      insecure: false
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 300s
+    sending_queue:
+      enabled: true
+      num_consumers: 10
+      queue_size: 5000
+  
+  # Logging Exporter - For debugging (optional)
+  logging:
+    loglevel: info
+    sampling_initial: 5
+    sampling_thereafter: 200
+
+extensions:
+  # Health Check Extension
+  health_check:
+    endpoint: 0.0.0.0:13133
+  
+  # File Storage Extension - For persistent queue
+  file_storage:
+    directory: /var/lib/otelcol/file_storage
+    timeout: 10s
+
+service:
+  extensions: [health_check, file_storage]
+  
+  telemetry:
+    logs:
+      level: info
+    metrics:
+      level: detailed
+      address: 0.0.0.0:8888
+  
+  pipelines:
+    logs:
+      receivers: [filelog]
+      processors: [memory_limiter, batch, resource, attributes]
+      exporters: [otlp, logging]
+
+# Configuration Notes:
+# 1. Replace <instana-backend-endpoint> with your Instana backend URL
+# 2. Replace <your-instana-agent-key> with your actual Instana agent key
+# 3. Update log file paths in filelog.include to match your application logs
+# 4. Adjust regex patterns to match your log format
+# 5. Modify filter expressions to capture logs relevant to your use case
+# 6. Set HOST_NAME and ENVIRONMENT environment variables before starting collector
+# 7. Ensure collector has read permissions for log files
+
+# Made with Bob
