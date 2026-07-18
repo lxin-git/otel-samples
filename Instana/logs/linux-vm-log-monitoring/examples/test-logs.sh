@@ -26,6 +26,4 @@ echo "Test logs generated successfully!"
 echo "Expected filtered logs (ERROR/CRITICAL/FATAL): 4"
 echo ""
 echo "To verify collector is processing:"
-echo "  sudo journalctl -u otelcol -f | grep -i 'error\|critical\|fatal'"
-
-# Made with Bob
+echo "  sudo journalctl -u instana-collector -f | grep -i 'error\|critical\|fatal'"

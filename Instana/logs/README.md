@@ -16,6 +16,11 @@ Log monitoring is essential for understanding application behavior, debugging is
 
 ## Use Cases
 
+| Use Case | Description |
+|----------|-------------|
+| [Linux VM Log Monitoring](./linux-vm-log-monitoring/README.md) | Monitor log files on a Linux VM with regex filtering, send to Instana |
+| [Kubernetes Pod Log Monitoring](./k8s-pod-log-monitoring/README.md) | Tail pod log files in a target namespace/pod via DaemonSet, filter with regex, visualize in Instana |
+
 Use cases will be added progressively. Each use case will include:
 
 - **Scenario Description** - What the use case addresses

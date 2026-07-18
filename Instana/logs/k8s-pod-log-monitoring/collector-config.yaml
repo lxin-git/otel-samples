@@ -1,0 +1,211 @@
+# OpenTelemetry Collector Configuration for Kubernetes Pod Log Monitoring
+# Deploy as a DaemonSet so one collector instance runs on every node.
+# The filelog receiver tails container log files from the host path
+# /var/log/pods/<namespace>_<pod>_<uid>/<container>/*.log
+# and only forwards entries that match the configured regex filter.
+
+receivers:
+  filelog:
+    # -------------------------------------------------------------------------
+    # Scope: target namespace, pod name prefix, and container name.
+    # Pattern: /var/log/pods/<namespace>_<podNamePrefix>*_*/<container>/*.log
+    #
+    # Replace the placeholders:
+    #   <target-namespace>   e.g. "production"
+    #   <target-pod-prefix>  e.g. "payment-service"   (supports glob)
+    #   <target-container>   e.g. "app"
+    # -------------------------------------------------------------------------
+    include:
+      - /var/log/pods/<target-namespace>_<target-pod-prefix>*_*/<target-container>/*.log
+    exclude:
+      - /var/log/pods/*/*/*.gz
+      - /var/log/pods/*/*.old
+
+    # Start from the end so only new lines are collected on collector restart.
+    # Change to "beginning" if historical logs are required.
+    start_at: end
+
+    # Attach file-path metadata to every log record.
+    include_file_path: true
+    include_file_name: false
+
+    # Kubernetes writes each log line as a JSON object (containerd / CRI format):
+    # {"log":"<message>\n","stream":"stdout","time":"<rfc3339nano>"}
+    # The operators below parse that envelope, then apply a regex filter on the
+    # inner message to capture only the entries you care about.
+    operators:
+      # Step 1: Parse the CRI/containerd JSON envelope.
+      - type: json_parser
+        timestamp:
+          parse_from: attributes.time
+          layout: '%Y-%m-%dT%H:%M:%S.%fZ'
+
+      # Step 2: Move the inner "log" field to the record body.
+      - type: move
+        from: attributes.log
+        to: body
+
+      # Step 3: Regex filter — keep only log lines that match the pattern.
+      # The filter operator DROPS lines whose expression evaluates to TRUE.
+      # "not matches" means: drop lines that do NOT match → keep matching lines.
+      #
+      # Default pattern captures ERROR / WARN / CRITICAL / FATAL entries.
+      # Replace <your-filter-regex> with any pattern that fits your application,
+      # e.g. 'EXCEPTION|NullPointerException|OutOfMemoryError'
+      - type: filter
+        expr: 'body not matches "(?i)(ERROR|WARN|CRITICAL|FATAL|EXCEPTION|<your-filter-regex>)"'
+
+      # Step 4: Try to parse the log body as JSON (for structured loggers).
+      # If the body is plain text this step is skipped via the "if" guard.
+      - type: json_parser
+        parse_to: attributes
+        if: 'body matches "^\\s*\\{"'
+
+      # Step 5: Extract log level from common field names.
+      - type: severity_parser
+        parse_from: attributes.level
+        preset: default
+        if: 'attributes.level != nil'
+
+      # Step 6: Extract structured fields used for Instana queries.
+      #   request_id, trace_id, user_id — adjust patterns to your log format.
+      - type: regex_parser
+        regex: 'request[_-]id[=:\s]+"?(?P<request_id>[\w-]+)"?'
+        parse_to: attributes
+        if: 'body matches "(?i)request.?id"'
+
+      - type: regex_parser
+        regex: 'trace[_-]id[=:\s]+"?(?P<trace_id>[\w-]+)"?'
+        parse_to: attributes
+        if: 'body matches "(?i)trace.?id"'
+
+      - type: regex_parser
+        regex: 'user[_-]id[=:\s]+"?(?P<user_id>[\w@.-]+)"?'
+        parse_to: attributes
+        if: 'body matches "(?i)user.?id"'
+
+      # Step 7: Attach Kubernetes metadata from the file path.
+      # Path pattern: /var/log/pods/<namespace>_<pod>_<uid>/<container>/<n>.log
+      - type: regex_parser
+        regex: '/var/log/pods/(?P<k8s_namespace>[^_]+)_(?P<k8s_pod_name>[^_]+)_(?P<k8s_pod_uid>[^/]+)/(?P<k8s_container_name>[^/]+)/\d+\.log'
+        parse_from: attributes["log.file.path"]
+        parse_to: attributes
+
+processors:
+  # Prevent OOM — must be first in the pipeline.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
+
+  # Group records into batches for efficient export.
+  batch:
+    timeout: 10s
+    send_batch_size: 1024
+    send_batch_max_size: 2048
+
+  # Enrich every record with resource-level metadata.
+  resource:
+    attributes:
+      # Human-readable service name shown in Instana Analytics / Dashboards.
+      # Replace with the actual service name or use an env var.
+      - key: service.name
+        value: "${env:K8S_SERVICE_NAME:-k8s-pod-logs}"
+        action: upsert
+      - key: k8s.namespace.name
+        value: "<target-namespace>"
+        action: upsert
+      - key: k8s.node.name
+        value: "${env:K8S_NODE_NAME}"
+        action: upsert
+      - key: deployment.environment
+        value: "${env:ENVIRONMENT:-production}"
+        action: upsert
+      - key: log.source
+        value: "k8s-pod"
+        action: upsert
+
+  # Promote Kubernetes metadata extracted from the file path to resource scope
+  # so Instana correlates logs with the correct K8s entities.
+  attributes:
+    actions:
+      # Promote pod / namespace / container to standard OTel semantic conventions.
+      - key: k8s.pod.name
+        from_attribute: k8s_pod_name
+        action: upsert
+      - key: k8s.container.name
+        from_attribute: k8s_container_name
+        action: upsert
+      # Remove raw path-parsed duplicates.
+      - key: k8s_namespace
+        action: delete
+      - key: k8s_pod_name
+        action: delete
+      - key: k8s_pod_uid
+        action: delete
+      - key: k8s_container_name
+        action: delete
+      # Remove sensitive fields.
+      - key: password
+        action: delete
+      - key: token
+        action: delete
+      - key: authorization
+        action: delete
+
+exporters:
+  # Send logs to the Instana Agent running on the same node (recommended) or
+  # directly to the Instana backend over OTLP HTTP.
+  otlphttp/instana:
+    endpoint: "${env:INSTANA_OTEL_ENDPOINT_HTTP:-http://localhost:4318}"
+    headers:
+      x-instana-key: "${env:INSTANA_KEY}"
+      x-instana-host: "${env:K8S_NODE_NAME}"
+    tls:
+      insecure: false
+      insecure_skip_verify: true
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 300s
+    sending_queue:
+      enabled: true
+      num_consumers: 10
+      queue_size: 5000
+
+  # Debug exporter — remove or disable in production.
+  debug:
+    verbosity: detailed
+    sampling_initial: 5
+    sampling_thereafter: 200
+
+extensions:
+  health_check:
+    path: /health
+
+service:
+  extensions: [health_check]
+
+  telemetry:
+    logs:
+      level: info
+    metrics:
+      level: detailed
+
+  pipelines:
+    logs:
+      receivers: [filelog]
+      processors: [memory_limiter, batch, resource, attributes]
+      exporters: [otlphttp/instana, debug]
+
+# -------------------------------------------------------------------------------
+# Required environment variables (set in the DaemonSet env / ConfigMap):
+#
+#   INSTANA_KEY                  — Instana agent key
+#   INSTANA_OTEL_ENDPOINT_HTTP   — e.g. http://<instana-agent-host>:4318
+#                                  or https://<instana-backend-endpoint>:4318
+#   K8S_NODE_NAME                — injected via fieldRef: spec.nodeName
+#   K8S_SERVICE_NAME             — logical service name (e.g. "payment-service")
+#   ENVIRONMENT                  — e.g. "production", "staging"
+# -------------------------------------------------------------------------------

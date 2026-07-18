@@ -35,12 +35,12 @@ This use case demonstrates how to monitor log files on a Linux VM using the Open
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│                         Linux VM                                 │
-│                                                                   │
-│  ┌──────────────┐      ┌──────────────────────────────────┐    │
-│  │  Log Files   │      │  OpenTelemetry Collector         │    │
+│                         Linux VM                                │
+│                                                                 │
+│  ┌──────────────┐      ┌───────────────────────────────────┐    │
+│  │  Log Files   │      │  OpenTelemetry Collector          │    │
 │  │              │      │                                   │    │
-│  │ /var/log/    │─────▶│  1. Filelog Receiver             │    │
+│  │ /var/log/    │─────▶│  1. Filelog Receiver              │    │
 │  │ application/ │      │     - Read log files              │    │
 │  │ *.log        │      │     - Parse with regex            │    │
 │  │              │      │                                   │    │
@@ -57,7 +57,7 @@ This use case demonstrates how to monitor log files on a Linux VM using the Open
 │                        │  4. OTLP Exporter                 │    │
 │                        │     - Send to Instana             │    │
 │                        └──────────────┬────────────────────┘    │
-└───────────────────────────────────────┼──────────────────────────┘
+└───────────────────────────────────────┼─────────────────────────┘
                                         │
                                         │ OTLP/gRPC
                                         │ Port 4317

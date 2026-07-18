@@ -28,9 +28,12 @@ receivers:
           parse_from: attributes.timestamp
           layout: '%Y-%m-%d %H:%M:%S'
       
-      # Filter logs - capture ERROR and CRITICAL level logs
+      # Filter logs - Keep only ERROR, CRITICAL, and FATAL level logs
+      # NOTE: Filter operator DROPS entries that MATCH the expression
+      # To keep ERROR/CRITICAL/FATAL, we need to DROP everything else
+      # Using "not matches" to invert the logic: drop non-error logs
       - type: filter
-        expr: 'attributes.level matches "^(ERROR|CRITICAL|FATAL)$"'
+        expr: 'attributes.level not matches "^(ERROR|CRITICAL|FATAL)$"'
       
       # Add severity based on log level
       - type: severity_parser
@@ -74,10 +77,10 @@ processors:
         value: "linux-vm-logs"
         action: upsert
       - key: host.name
-        value: "${HOST_NAME}"
+        value: "${env:HOSTNAME:-hostname}"
         action: upsert
       - key: deployment.environment
-        value: "${ENVIRONMENT:-production}"
+        value: "${env:ENVIRONMENT:-production}"
         action: upsert
       - key: log.source
         value: "linux-vm"
@@ -104,12 +107,14 @@ processors:
 
 exporters:
   # OTLP Exporter - Sends logs to Instana
-  otlp:
-    endpoint: "<instana-backend-endpoint>:4317"
+  otlphttp/exporter:
+    endpoint: "${env:INSTANA_OTEL_ENDPOINT_HTTP:-http://localhost:4318}"
     headers:
-      x-instana-key: "<your-instana-agent-key>"
+      x-instana-key: ${env:INSTANA_KEY:-instanalocal}
+      x-instana-host: ${env:HOSTNAME:-hostname}
     tls:
       insecure: false
+      insecure_skip_verify: true
     retry_on_failure:
       enabled: true
       initial_interval: 5s
@@ -120,45 +125,45 @@ exporters:
       num_consumers: 10
       queue_size: 5000
   
-  # Logging Exporter - For debugging (optional)
-  logging:
-    loglevel: info
+  # Debug Exporter - For debugging (optional)
+  debug:
+    verbosity: detailed
     sampling_initial: 5
     sampling_thereafter: 200
 
 extensions:
-  # Health Check Extension
+  # Health check extension - provides an HTTP endpoint for health monitoring
   health_check:
-    endpoint: 0.0.0.0:13133
-  
-  # File Storage Extension - For persistent queue
-  file_storage:
-    directory: /var/lib/otelcol/file_storage
-    timeout: 10s
+    # The endpoint path for health checks
+    path: /health
 
 service:
-  extensions: [health_check, file_storage]
+  extensions: [health_check]
   
   telemetry:
     logs:
       level: info
     metrics:
       level: detailed
-      address: 0.0.0.0:8888
   
   pipelines:
     logs:
       receivers: [filelog]
       processors: [memory_limiter, batch, resource, attributes]
-      exporters: [otlp, logging]
+      exporters: [otlphttp/exporter, debug]
 
 # Configuration Notes:
-# 1. Replace <instana-backend-endpoint> with your Instana backend URL
-# 2. Replace <your-instana-agent-key> with your actual Instana agent key
-# 3. Update log file paths in filelog.include to match your application logs
-# 4. Adjust regex patterns to match your log format
-# 5. Modify filter expressions to capture logs relevant to your use case
-# 6. Set HOST_NAME and ENVIRONMENT environment variables before starting collector
-# 7. Ensure collector has read permissions for log files
+# 1. For IDOT, set the following environment variables in config.env:
+#   INSTANA_OTEL_SERVICE_VERSION
+#   INSTANA_OTEL_ENDPOINT_GRPC
+#   INSTANA_OTEL_ENDPOINT_HTTP
+#   INSTANA_OPAMP_ENDPOINT
+#   INSTANA_KEY
+#   HOSTNAME
+#   INSTANA_OTEL_LOG_LEVEL
+#   ENVIRONMENT
+# 2. Update log file paths in filelog.include to match your application logs
+# 3. Adjust regex patterns to match your log format
+# 4. Modify filter expressions to capture logs relevant to your use case
+# 5. Ensure collector has read permissions for log files
 
-# Made with Bob
